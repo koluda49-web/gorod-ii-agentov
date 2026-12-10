@@ -1,0 +1,979 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Город ИИ-агентов</title>
+<meta name="claude:search" content="Изометрический город, где каждое здание — ИИ-помощник, внешний ИИ или сайт. Цвет окон показывает статус: работает, ждёт решения, простаивает, в порядке. Клик по зданию открывает офис с анимированными агентами за компьютерами; облёт камеры по очереди заходит во все офисы. Похоже на пиксельный симулятор города или офиса.">
+<style>
+  :root { --panel: rgba(18,24,44,.82); --text: #eef2ff; --muted: #a9b4d6; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; font-family: system-ui, "Segoe UI", sans-serif; background: #0b1230; color: var(--text); }
+  canvas { display: block; width: 100vw; height: 100vh; cursor: grab; }
+  canvas.drag { cursor: grabbing; }
+  .box { position: fixed; background: var(--panel); backdrop-filter: blur(6px); border: 1px solid rgba(255,255,255,.12); border-radius: 12px; padding: 12px 14px; }
+  #title { left: 16px; top: 16px; max-width: 320px; }
+  #title h1 { margin: 0 0 4px; font-size: 18px; }
+  #title .sub { color: var(--muted); font-size: 12px; margin-bottom: 8px; }
+  .legend { display: flex; flex-direction: column; gap: 5px; font-size: 13px; }
+  .legend span.dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 8px; vertical-align: -1px; }
+  #ctrl { right: 16px; top: 16px; display: flex; gap: 6px; padding: 8px; }
+  #ctrl button { background: rgba(255,255,255,.08); color: var(--text); border: 1px solid rgba(255,255,255,.15); border-radius: 8px; padding: 6px 10px; cursor: pointer; font-size: 13px; }
+  #ctrl button.on { background: #3d63d1; border-color: #6d8cf0; }
+  #info { right: 16px; bottom: 16px; width: 320px; display: none; }
+  #info h2 { margin: 0 0 6px; font-size: 17px; }
+  #info .st { display: inline-block; padding: 2px 9px; border-radius: 10px; font-size: 12px; font-weight: 600; color: #101522; margin-bottom: 8px; }
+  #info .note { font-size: 14px; line-height: 1.4; color: #dfe6ff; }
+  #info .meta { margin-top: 8px; font-size: 12px; color: var(--muted); }
+  #enterbtn { margin-top: 10px; width: 100%; background: #3d63d1; color: #fff; border: 0; border-radius: 8px; padding: 8px; font-size: 14px; font-weight: 600; cursor: pointer; }
+  #enterbtn:hover { background: #4d73e1; }
+  #exitbtn { display: none; left: 50%; top: 16px; transform: translateX(-50%); color: var(--text); font-size: 15px; font-weight: 600; cursor: pointer; padding: 10px 18px; }
+  #exitbtn:hover { background: rgba(61,99,209,.9); }
+  #hint { left: 16px; bottom: 16px; font-size: 12px; color: var(--muted); padding: 8px 12px; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div class="box" id="title">
+  <h1>Город ИИ-агентов</h1>
+  <div class="sub" id="counts">загрузка…</div>
+  <div class="sub">Снимок статусов на 10.12.2026 19:43</div>
+  <div class="legend">
+    <div><span class="dot" style="background:#ffd36b"></span>Работает</div>
+    <div><span class="dot" style="background:#ff9f5a"></span>Ждёт вашего решения или события</div>
+    <div><span class="dot" style="background:#7d96e0"></span>Простаивает</div>
+    <div><span class="dot" style="background:#62d394"></span>В порядке (сайты)</div>
+  </div>
+</div>
+
+<div class="box" id="ctrl">
+  <button data-mode="auto" class="on">Авто</button>
+  <button data-mode="day">День</button>
+  <button data-mode="night">Ночь</button>
+  <button id="tourbtn">▶ Облёт</button>
+  <button id="reset">Сброс вида</button>
+</div>
+
+<div class="box" id="info">
+  <h2 id="iname"></h2>
+  <div class="st" id="ist"></div>
+  <div class="note" id="inote"></div>
+  <div class="meta" id="imeta"></div>
+  <button id="enterbtn">Войти внутрь →</button>
+</div>
+
+<button class="box" id="exitbtn">← Выйти на улицу</button>
+
+<div class="box" id="hint">Колесо мыши — приближение · перетаскивание — сдвиг · клик по зданию — войти внутрь</div>
+
+<script>
+"use strict";
+const SNAPSHOT = {"buildings": [{"group": "agents", "id": "sama", "name": "Свой помощник", "note": "Отвечает Антону: сводки, видео в Gemini/Qwen, личный дашборд", "status": "working", "tasks": 2}, {"group": "agents", "id": "monitoring", "name": "Мониторинг YouDo", "note": "Проверяет новые заказы YouDo и SAM, откликается по правилам", "status": "working", "tasks": 0}, {"group": "agents", "id": "nochy-main", "name": "Поиск квартир nochy", "note": "Основной чат сайта nochy.by. Завтра утром: выложить ea98429", "status": "idle", "tasks": 1}, {"group": "agents", "id": "helper-nochy", "name": "Помощник nochy", "note": "Утренняя сводка и идеи, ведёт СПИСОК.md", "status": "idle", "tasks": 0}, {"group": "agents", "id": "strum-dev", "name": "Струм CRM разработка", "note": "Разработка Струм CRM, выкладки Саши", "status": "idle", "tasks": 0}, {"group": "agents", "id": "helper-strum", "name": "Помощник Струма", "note": "Список «что ждём» по Струму", "status": "idle", "tasks": 0}, {"group": "external", "id": "chatgpt", "name": "ChatGPT", "note": "Один общий чат «Общий помощник»: второе мнение, картинки", "status": "idle", "tasks": 0}, {"group": "external", "id": "qwen", "name": "Qwen", "note": "Кредиты на видео закончились, вернутся завтра (40 в день)", "status": "waiting", "tasks": 0, "updated": 1796919944.5017414}, {"group": "external", "id": "gemini", "name": "Gemini", "note": "Видео 9:16, рабочий аккаунт Pro; людей по фото иногда отказывает", "status": "idle", "tasks": 0}, {"group": "sites", "id": "site-nochy", "name": "nochy.by", "note": "Сайт работает; Kufar и Realt раз в 3 часа", "status": "ok", "tasks": 0}, {"group": "sites", "id": "site-yeti", "name": "Yeti (yeti.nochy.by)", "note": "Ждём токен бота, ID чата и реквизиты ИП от хозяев", "status": "waiting", "tasks": 3}, {"group": "sites", "id": "site-strum", "name": "Струм CRM", "note": "На бою, каталог 1С проверен", "status": "ok", "tasks": 0}, {"group": "sites", "id": "tabel-bot", "name": "Табель-бот Дзержинск", "note": "BotFather: лист ожидания Serverless, проверить 11.12", "status": "waiting", "tasks": 1}], "now": 1796920987.3341389};
+// ---------------------------------------------------------------- настройки
+const TW = 64, TH = 32, GRID = 16;
+const ROADS = [0, 5, 10, 15];
+const STATUS = {
+  working: { label: "Работает",       color: "#ffd36b", lit: 0.90 },
+  waiting: { label: "Ждёт решения",   color: "#ff9f5a", lit: 0.62 },
+  idle:    { label: "Простаивает",    color: "#7d96e0", lit: 0.22 },
+  ok:      { label: "В порядке",      color: "#62d394", lit: 0.55 }
+};
+const GROUP_COLOR = { agents: "#5b7fd6", external: "#8a6bd1", sites: "#3fa48a" };
+
+// раскладка: x, y — клетка, w×d — размер, h — высота в пикселях
+const LAYOUT = {
+  "sama":         { gx: 7,  gy: 7,  w: 2, d: 2, h: 170 },
+  "nochy-main":   { gx: 7,  gy: 2,  w: 2, d: 2, h: 120 },
+  "helper-nochy": { gx: 2,  gy: 2,  w: 2, d: 2, h: 90 },
+  "helper-strum": { gx: 12, gy: 2,  w: 2, d: 2, h: 90 },
+  "monitoring":   { gx: 2,  gy: 12, w: 2, d: 2, h: 80 },
+  "strum-dev":    { gx: 7,  gy: 12, w: 2, d: 2, h: 115 },
+  "chatgpt":      { gx: 11, gy: 7,  w: 1, d: 1, h: 62 },
+  "qwen":         { gx: 13, gy: 7,  w: 1, d: 1, h: 52 },
+  "gemini":       { gx: 12, gy: 9,  w: 1, d: 1, h: 70 },
+  "site-nochy":   { gx: 2,  gy: 6,  w: 2, d: 2, h: 76 },
+  "site-yeti":    { gx: 3,  gy: 9,  w: 1, d: 1, h: 44 },
+  "site-strum":   { gx: 12, gy: 12, w: 2, d: 2, h: 84 },
+  "tabel-bot":    { gx: 11, gy: 11, w: 1, d: 1, h: 46 }
+};
+
+// ---------------------------------------------------------------- состояние
+const cv = document.getElementById("c");
+const ctx = cv.getContext("2d");
+let DPR = Math.max(1, window.devicePixelRatio || 1);
+let W = 0, H = 0;
+const cam = { x: 0, y: 0, z: 1 };
+let mode = "auto";
+let data = [];            // здания с сервера
+let hover = null, selected = null;
+let walkers = [], t0 = performance.now(), last = t0;
+
+function iso(gx, gy) { return { x: (gx - gy) * TW / 2, y: (gx + gy) * TH / 2 }; }
+
+// ---------------------------------------------------------------- цвета
+function hex2rgb(h) { return [parseInt(h.slice(1,3),16), parseInt(h.slice(3,5),16), parseInt(h.slice(5,7),16)]; }
+function shade(hex, f, n) {
+  const k = f * (1 - 0.52 * n);
+  const [r,g,b] = hex2rgb(hex);
+  const c = v => Math.max(0, Math.min(255, Math.round(v * k)));
+  // ночью чуть синим
+  return `rgb(${c(r)},${c(g)},${Math.min(255, c(b) + Math.round(18*n))})`;
+}
+function lerp(a, b, t) { return a + (b - a) * t; }
+function mix(h1, h2, t) {
+  const a = hex2rgb(h1), b = hex2rgb(h2);
+  return `rgb(${Math.round(lerp(a[0],b[0],t))},${Math.round(lerp(a[1],b[1],t))},${Math.round(lerp(a[2],b[2],t))})`;
+}
+function nightFactor() {
+  if (mode === "day") return 0;
+  if (mode === "night") return 1;
+  const d = new Date(), h = d.getHours() + d.getMinutes() / 60;
+  if (h >= 8 && h < 17.5) return 0;
+  if (h >= 17.5 && h < 20) return (h - 17.5) / 2.5;
+  if (h >= 20 || h < 5.5) return 1;
+  if (h >= 5.5 && h < 8) return 1 - (h - 5.5) / 2.5;
+  return 0;
+}
+function hash(a, b, c) {
+  let h = (a * 374761393 + b * 668265263 + c * 2147483647) | 0;
+  h = (h ^ (h >>> 13)) * 1274126177;
+  h = h ^ (h >>> 16);
+  return ((h >>> 0) % 10000) / 10000;
+}
+function strHash(s) { let h = 7; for (const ch of s) h = (h * 31 + ch.charCodeAt(0)) | 0; return Math.abs(h); }
+
+// ---------------------------------------------------------------- размер, камера
+function resize() {
+  DPR = Math.max(1, window.devicePixelRatio || 1);
+  W = window.innerWidth; H = window.innerHeight;
+  cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
+  fit(false);
+}
+function fit(force) {
+  // мир по высоте: от верхних вывесок (≈ -90) до дальнего угла платформы (≈ +525)
+  const worldW = GRID * TW + 140, worldH = 660;
+  const z = Math.min(W / worldW, H / worldH);
+  if (force || !cam._init) { cam.z = z; cam.x = W / 2; cam.y = H / 2 - 218 * z; cam._init = true; }
+}
+window.addEventListener("resize", resize);
+function toWorld(px, py) { return { x: (px - cam.x) / cam.z, y: (py - cam.y) / cam.z }; }
+
+// ---------------------------------------------------------------- пешеходы
+function newWalker() {
+  const horiz = Math.random() < 0.5;
+  return {
+    h: horiz,
+    line: ROADS[Math.floor(Math.random() * ROADS.length)],
+    pos: 0.5 + Math.random() * 15,
+    dir: Math.random() < 0.5 ? 1 : -1,
+    spd: 0.45 + Math.random() * 0.6,
+    col: ["#ff6b6b","#ffd93d","#6bcB77","#4d96ff","#c77dff","#ff9f1c","#f1f1f1"][Math.floor(Math.random() * 7)]
+  };
+}
+function stepWalker(w, dt) {
+  const before = w.pos;
+  w.pos += w.dir * w.spd * dt;
+  if (w.pos < 0.5) { w.pos = 0.5; w.dir = 1; }
+  if (w.pos > 15.5) { w.pos = 15.5; w.dir = -1; }
+  for (const idx of [5, 10]) {
+    const c = idx + 0.5;
+    if ((before - c) * (w.pos - c) <= 0 && before !== w.pos && Math.random() < 0.55) {
+      const oldLine = w.line;
+      w.line = idx;
+      w.pos = oldLine + 0.5;
+      w.h = !w.h;
+      w.dir = Math.random() < 0.5 ? 1 : -1;
+      break;
+    }
+  }
+}
+function walkerXY(w) {
+  const off = 0.16 * w.dir;
+  const along = w.pos, across = w.line + 0.5;
+  return w.h ? { gx: along, gy: across + off } : { gx: across - off, gy: along };
+}
+for (let i = 0; i < 26; i++) walkers.push(newWalker());
+for (let i = 0; i < 9; i++) { const c = newWalker(); c.car = true; c.spd = 1.5 + Math.random() * 1.1; walkers.push(c); }
+
+// ---------------------------------------------------------------- рисование
+function poly(pts, fill, stroke) {
+  ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y);
+  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+  ctx.closePath();
+  if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+  if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 1; ctx.stroke(); }
+}
+function tilePoly(i, j) { return [iso(i, j), iso(i + 1, j), iso(i + 1, j + 1), iso(i, j + 1)]; }
+
+function drawGround(n) {
+  const lot = mix("#cfe3c4", "#22382d", n), lot2 = mix("#c3d9b8", "#1d3126", n);
+  const road = mix("#6f7886", "#272d3a", n), line = mix("#e8e8e8", "#58627a", n);
+  // основание-платформа
+  const a = iso(-0.6, -0.6), b = iso(GRID + 0.6, -0.6), c = iso(GRID + 0.6, GRID + 0.6), d = iso(-0.6, GRID + 0.6);
+  poly([a, b, c, d], mix("#9aa6b8", "#151b2c", n));
+  for (let i = 0; i < GRID; i++) for (let j = 0; j < GRID; j++) {
+    const isRoad = ROADS.includes(i) || ROADS.includes(j);
+    poly(tilePoly(i, j), isRoad ? road : ((i + j) % 2 ? lot : lot2));
+  }
+  // разметка дорог
+  ctx.strokeStyle = line; ctx.lineWidth = 1.2; ctx.setLineDash([5, 6]);
+  for (const r of ROADS) {
+    let p = iso(0.5, r + 0.5), q = iso(GRID - 0.5, r + 0.5);
+    ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y); ctx.stroke();
+    p = iso(r + 0.5, 0.5); q = iso(r + 0.5, GRID - 0.5);
+    ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y); ctx.stroke();
+  }
+  ctx.setLineDash([]);
+}
+
+function drawTree(gx, gy, n) {
+  const p = iso(gx, gy);
+  ctx.fillStyle = mix("#6b4a2b", "#2d2018", n);
+  ctx.fillRect(p.x - 1.5, p.y - 8, 3, 8);
+  ctx.beginPath(); ctx.arc(p.x, p.y - 14, 8, 0, 7);
+  ctx.fillStyle = mix("#5fb863", "#1f5a36", n); ctx.fill();
+}
+
+function drawCar(w, n) {
+  const g = walkerXY(w), p = iso(g.gx, g.gy);
+  // направление движения на экране
+  const dxs = w.h ? w.dir * TW / 2 : -w.dir * TW / 2;
+  const dys = w.dir * TH / 2;
+  const ang = Math.atan2(dys, dxs);
+  ctx.save(); ctx.translate(p.x, p.y - 3); ctx.rotate(ang);
+  ctx.fillStyle = "rgba(0,0,0,.25)"; ctx.fillRect(-7, -1, 14, 5);
+  ctx.fillStyle = shade(w.col, 1, n * 0.5); ctx.fillRect(-7, -4, 14, 6);
+  ctx.fillStyle = shade("#dfe8f5", 1, n * 0.5); ctx.fillRect(-2, -3.5, 5, 5);
+  if (n > 0.25) {
+    ctx.fillStyle = `rgba(255,240,170,${Math.min(1, n + 0.2)})`;
+    ctx.fillRect(6, -3.5, 2, 2); ctx.fillRect(6, -0.5, 2, 2);
+    const g2 = ctx.createLinearGradient(8, 0, 30, 0);
+    g2.addColorStop(0, `rgba(255,240,170,${0.45 * n})`); g2.addColorStop(1, "rgba(255,240,170,0)");
+    ctx.fillStyle = g2; ctx.beginPath(); ctx.moveTo(8, -2.5); ctx.lineTo(30, -7); ctx.lineTo(30, 4); ctx.lineTo(8, 0.5); ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawWalker(w, n) {
+  if (w.car) return drawCar(w, n);
+  const g = walkerXY(w), p = iso(g.gx, g.gy);
+  const bob = Math.sin((performance.now() / 120) + w.pos * 9) * 0.8;
+  ctx.fillStyle = "rgba(0,0,0,.25)";
+  ctx.beginPath(); ctx.ellipse(p.x, p.y, 4, 2, 0, 0, 7); ctx.fill();
+  ctx.fillStyle = shade(w.col, 1, n * 0.6);
+  ctx.fillRect(p.x - 2, p.y - 9 + bob, 4, 7);
+  ctx.fillStyle = shade("#f2c9a0", 1, n * 0.6);
+  ctx.beginPath(); ctx.arc(p.x, p.y - 11 + bob, 2.4, 0, 7); ctx.fill();
+}
+
+function windowQuad(p0, p1, hgt, u0, u1, v0, v1) {
+  // p0→p1 — основание грани; v — доля высоты сверху вниз
+  const A = { x: lerp(p0.x, p1.x, u0), y: lerp(p0.y, p1.y, u0) };
+  const B = { x: lerp(p0.x, p1.x, u1), y: lerp(p0.y, p1.y, u1) };
+  return [
+    { x: A.x, y: A.y - hgt * (1 - v0) }, { x: B.x, y: B.y - hgt * (1 - v0) },
+    { x: B.x, y: B.y - hgt * (1 - v1) }, { x: A.x, y: A.y - hgt * (1 - v1) }
+  ];
+}
+
+function drawBuilding(b, time, n) {
+  const L = b.layout, st = STATUS[b.status] || STATUS.idle;
+  const base = GROUP_COLOR[b.group] || "#5b7fd6";
+  const { gx, gy, w, d, h } = L;
+  const hh = h;
+  // углы основания
+  const P0 = iso(gx, gy), P1 = iso(gx + w, gy), P2 = iso(gx + w, gy + d), P3 = iso(gx, gy + d);
+  const T0 = { x: P0.x, y: P0.y - hh }, T1 = { x: P1.x, y: P1.y - hh }, T2 = { x: P2.x, y: P2.y - hh }, T3 = { x: P3.x, y: P3.y - hh };
+  // тень
+  poly([P0, P1, { x: P2.x + 14, y: P2.y + 4 }, { x: P3.x + 10, y: P3.y + 6 }], "rgba(0,0,0,.22)");
+  const isSel = selected === b.id, isHover = hover === b.id;
+  const lift = isHover ? 1.12 : 1;
+  const left = [P3, P2, T2, T3], right = [P2, P1, T1, T2], top = [T0, T1, T2, T3];
+  poly(left, shade(base, 0.78 * lift, n), "rgba(0,0,0,.25)");
+  poly(right, shade(base, 0.58 * lift, n), "rgba(0,0,0,.25)");
+  poly(top, shade(base, 1.12 * lift, n), "rgba(0,0,0,.2)");
+  b.polys = [left, right, top];
+
+  // окна
+  const seed = strHash(b.id);
+  const rows = Math.max(2, Math.floor(hh / 15));
+  const lit = Math.min(0.97, st.lit + n * 0.18);
+  const winColor = st.color;
+  function faces(p0, p1, cols, faceTag) {
+    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+      const u0 = (c + 0.18) / cols, u1 = (c + 0.82) / cols;
+      const v0 = (r + 0.2) / rows, v1 = (r + 0.8) / rows;
+      const hv = hash(seed, r * 31 + c, faceTag);
+      let on = hv < lit;
+      let alpha = 1;
+      if (b.status === "working") {
+        // «бегущий» свет по этажам
+        const wave = (Math.sin(time * 2.2 - r * 0.7 + hv * 6) + 1) / 2;
+        alpha = 0.55 + 0.45 * wave; on = hv < lit;
+      } else if (b.status === "waiting") {
+        alpha = 0.6 + 0.4 * ((Math.sin(time * 3 + hv * 9) + 1) / 2);
+      }
+      const q = windowQuad(p0, p1, hh, u0, u1, v0, v1);
+      if (on) {
+        ctx.globalAlpha = alpha;
+        poly(q, mix(winColor, "#ffffff", 0.12 + 0.1 * n));
+        ctx.globalAlpha = 1;
+      } else {
+        poly(q, shade("#27314f", 1, 0.4 * n));
+      }
+    }
+  }
+  faces(P3, P2, Math.max(2, w * 3), 1);
+  faces(P2, P1, Math.max(2, d * 3), 2);
+
+  // крыша: антенна и огонёк
+  const cx = (T0.x + T2.x) / 2, cy = (T0.y + T2.y) / 2;
+  b.roof = { x: cx, y: cy - (hh > 80 ? 27 : 4) };
+  b.center = { x: cx, y: (cy + (P0.y + P2.y) / 2) / 2 };
+  if (hh > 80) {
+    ctx.strokeStyle = shade("#9aa3b8", 1, n); ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx, cy - 26); ctx.stroke();
+    const blink = (Math.sin(time * 3 + seed) + 1) / 2;
+    ctx.fillStyle = b.status === "working" ? `rgba(255,211,107,${0.5 + 0.5 * blink})` : (b.status === "waiting" ? `rgba(255,159,90,${0.4 + 0.6 * blink})` : "rgba(125,150,224,.6)");
+    ctx.beginPath(); ctx.arc(cx, cy - 27, 3, 0, 7); ctx.fill();
+  }
+  // свечение и поднимающиеся «данные»
+  if (b.status === "working") {
+    const pulse = 0.5 + 0.5 * Math.sin(time * 2.4 + seed);
+    const g = ctx.createRadialGradient(cx, cy, 2, cx, cy, 52 + 8 * pulse);
+    g.addColorStop(0, `rgba(255,211,107,${0.32 + 0.12 * pulse})`); g.addColorStop(1, "rgba(255,211,107,0)");
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(cx, cy, 60, 0, 7); ctx.fill();
+    for (let k = 0; k < 4; k++) {
+      const ph = ((time * 0.45 + k / 4 + (seed % 7) / 7) % 1);
+      const px = cx + Math.sin(ph * 6 + k * 2) * 9, py = cy - 8 - ph * 54;
+      ctx.fillStyle = `rgba(255,236,170,${1 - ph})`;
+      ctx.fillRect(px - 1.5, py - 1.5, 3, 3);
+    }
+  } else if (b.status === "waiting") {
+    const pulse = (Math.sin(time * 3) + 1) / 2;
+    ctx.strokeStyle = `rgba(255,159,90,${0.25 + 0.6 * pulse})`; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.ellipse(cx, cy, 24 + 8 * pulse, 12 + 4 * pulse, 0, 0, 7); ctx.stroke();
+  }
+  if (isSel) {
+    poly(top, null, "#ffffff"); poly(left, null, "#ffffff"); poly(right, null, "#ffffff");
+  }
+  b.sign = { x: cx, y: cy - (hh > 80 ? 40 : 26) };
+}
+
+function drawSign(b, n) {
+  const st = STATUS[b.status] || STATUS.idle;
+  const s = b.sign; if (!s) return;
+  ctx.font = "600 12px system-ui, 'Segoe UI', sans-serif";
+  const text = b.name;
+  const tw = ctx.measureText(text).width;
+  const padX = 9, bw = tw + padX * 2 + 14, bh = 22;
+  const x = s.x - bw / 2, y = s.y - bh;
+  ctx.fillStyle = n > 0.5 ? "rgba(12,18,40,.88)" : "rgba(255,255,255,.93)";
+  ctx.strokeStyle = st.color; ctx.lineWidth = 1.6;
+  const r = 7;
+  ctx.beginPath();
+  ctx.moveTo(x + r, y); ctx.lineTo(x + bw - r, y); ctx.quadraticCurveTo(x + bw, y, x + bw, y + r);
+  ctx.lineTo(x + bw, y + bh - r); ctx.quadraticCurveTo(x + bw, y + bh, x + bw - r, y + bh);
+  ctx.lineTo(s.x + 5, y + bh); ctx.lineTo(s.x, y + bh + 5); ctx.lineTo(s.x - 5, y + bh);
+  ctx.lineTo(x + r, y + bh); ctx.quadraticCurveTo(x, y + bh, x, y + bh - r);
+  ctx.lineTo(x, y + r); ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath(); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = st.color; ctx.beginPath(); ctx.arc(x + 10, y + bh / 2, 4, 0, 7); ctx.fill();
+  ctx.fillStyle = n > 0.5 ? "#f2f5ff" : "#1a2038"; ctx.textBaseline = "middle";
+  ctx.fillText(text, x + 19, y + bh / 2 + 0.5);
+  if (b.tasks > 0) {
+    ctx.fillStyle = "#ff5d73"; ctx.beginPath(); ctx.arc(x + bw - 2, y + 1, 8, 0, 7); ctx.fill();
+    ctx.fillStyle = "#fff"; ctx.font = "700 10px system-ui"; ctx.textAlign = "center";
+    ctx.fillText(String(b.tasks), x + bw - 2, y + 1.5); ctx.textAlign = "start";
+  }
+}
+
+// ================================================================ ИНТЕРЬЕР (вход в дом)
+const IN = { id: null, fade: 0, dir: 0, pending: null, leaving: false };
+const ITW = 96, ITH = 48, IN_N = 6, WALLH = 170, UT = 48;
+const ROOM = {
+  agents:   { wall: "#4a5f9a", floor: ["#c9a77a", "#bd9a6c"], rug: "#3f5aa8" },
+  external: { wall: "#6c4f9c", floor: ["#c4bad9", "#b7accf"], rug: "#8d6fd1" },
+  sites:    { wall: "#2f8472", floor: ["#c8d3cb", "#bcc9c0"], rug: "#2fa58a" }
+};
+const SHIRTS = ["#e85d75", "#4d96ff", "#ffb347", "#6bcb77", "#c77dff", "#ff7f50", "#2ec4b6"];
+const HAIR = ["#2b1d14", "#5a3a22", "#c9a26b", "#1b1b1b", "#8a4b2a", "#d9d2c5"];
+function ii(gx, gy, z) { return { x: (gx - gy) * ITW / 2, y: (gx + gy) * ITH / 2 - (z || 0) }; }
+function up(p, h) { return { x: p.x, y: p.y - h }; }
+
+function enter(id, fromTour) {
+  if (IN.id || IN.dir || !data.find(b => b.id === id)) return;
+  if (!fromTour) stopTour();
+  IN.pending = id; IN.leaving = false; IN.dir = 1;
+}
+function leave() { if (!IN.id || IN.dir) return; IN.leaving = true; IN.dir = 1; }
+function stepFade(dt) {
+  if (!IN.dir) return;
+  IN.fade += IN.dir * dt * 3.2;
+  if (IN.dir > 0 && IN.fade >= 1) {
+    IN.fade = 1; IN.dir = -1;
+    if (IN.leaving) { IN.id = null; IN.leaving = false; } else { IN.id = IN.pending; selected = IN.id; }
+    uiInside();
+  } else if (IN.dir < 0 && IN.fade <= 0) { IN.fade = 0; IN.dir = 0; }
+}
+function uiInside() {
+  document.getElementById("exitbtn").style.display = IN.id ? "block" : "none";
+  document.getElementById("hint").textContent = IN.id
+    ? "Вы внутри здания · Esc или «Выйти на улицу» — назад в город"
+    : "Колесо мыши — приближение · перетаскивание — сдвиг · клик по зданию — войти внутрь";
+  showInfo(data.find(b => b.id === selected) || null);
+}
+function drawFade() {
+  if (IN.fade <= 0) return;
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.fillStyle = `rgba(6,10,26,${IN.fade})`; ctx.fillRect(0, 0, W, H);
+}
+
+// коробка в комнате: gx, gy — угол, w×d — размер в клетках, h — высота, z0 — на какой высоте стоит
+function ibox(gx, gy, w, d, h, col, z0, nn, f) {
+  z0 = z0 || 0; f = f || 1;
+  const A = ii(gx, gy, z0), B = ii(gx + w, gy, z0), C = ii(gx + w, gy + d, z0), D = ii(gx, gy + d, z0);
+  poly([D, C, up(C, h), up(D, h)], shade(col, 0.82 * f, nn), "rgba(0,0,0,.18)");
+  poly([C, B, up(B, h), up(C, h)], shade(col, 0.62 * f, nn), "rgba(0,0,0,.18)");
+  poly([up(A, h), up(B, h), up(C, h), up(D, h)], shade(col, 1.08 * f, nn), "rgba(0,0,0,.14)");
+}
+// плоскость стены/грани: x вправо вдоль грани, y вниз; dy = +0.5 (грань вдоль gx) или -0.5 (вдоль gy)
+function plane(o, dy, fn) { ctx.save(); ctx.translate(o.x, o.y); ctx.transform(1, dy, 0, 1, 0, 0); fn(); ctx.restore(); }
+
+function drawScreen(w, h, b, time, seed) {
+  ctx.fillStyle = "#0b1127"; ctx.fillRect(0, 0, w, h);
+  ctx.save(); ctx.beginPath(); ctx.rect(1.5, 1.5, w - 3, h - 3); ctx.clip();
+  const st = STATUS[b.status] || STATUS.idle;
+  if (b.status === "working" || b.status === "ok") {
+    const step = b.status === "working" ? 9 : 2.5;
+    const off = (time * step) % 4.5;
+    const base = Math.floor(time * step / 4.5);
+    for (let r = 0; r < 7; r++) {
+      const k = base + r;
+      const ind = hash(seed, k, 5) < 0.3 ? 5 : 0;
+      const wd = 5 + hash(seed, k, 3) * (w - 12 - ind);
+      ctx.fillStyle = k % 3 === 0 ? st.color : (k % 3 === 1 ? "#7fd8ff" : "#c9d3f5");
+      ctx.fillRect(3 + ind, h - 4 - r * 4.5 + off, wd, 2);
+    }
+  } else if (b.status === "waiting") {
+    ctx.globalAlpha = 0.55 + 0.45 * Math.sin(time * 4 + seed);
+    ctx.fillStyle = st.color; ctx.font = "bold 17px system-ui"; ctx.textAlign = "center";
+    ctx.fillText("?", w / 2, h / 2 + 6); ctx.textAlign = "start"; ctx.globalAlpha = 1;
+  } else {
+    const ph = (time * 0.35 + (seed % 10) / 10);
+    const x = 3 + (w - 9) * Math.abs((ph % 2) - 1), y = 3 + (h - 9) * Math.abs(((ph * 1.37) % 2) - 1);
+    ctx.fillStyle = "rgba(125,150,224,.7)"; ctx.fillRect(x, y, 4, 4);
+  }
+  ctx.restore();
+  ctx.fillStyle = "rgba(255,255,255,.06)"; ctx.fillRect(0, 0, w, h * 0.35);
+}
+
+function drawDesk(gx, gy, b, time, seed, nn) {
+  ibox(gx, gy, 1.7, 0.8, 34, "#a97c50", 0, nn);
+  ibox(gx + 0.75, gy + 0.32, 0.2, 0.12, 6, "#2a2f3d", 34, nn);            // ножка монитора
+  ibox(gx + 0.45, gy + 0.2, 0.8, 0.1, 28, "#20242f", 38, nn);             // монитор
+  plane(ii(gx + 0.45, gy + 0.3, 38 + 28), 0.5, () => {
+    ctx.translate(2, 2); drawScreen(0.8 * UT - 4, 24, b, time, seed);
+  });
+  ibox(gx + 0.5, gy + 0.5, 0.7, 0.22, 2, "#cfd5e3", 34, nn);              // клавиатура
+  ibox(gx + 1.38, gy + 0.3, 0.14, 0.14, 8, "#f4f4f4", 34, nn);            // кружка
+  // свет экрана на стол ночью
+  if (IN_nightGlow > 0.25 && b.status !== "idle") {
+    const p = ii(gx + 0.85, gy + 0.5, 34);
+    const g = ctx.createRadialGradient(p.x, p.y, 2, p.x, p.y, 46);
+    const c = hex2rgb((STATUS[b.status] || STATUS.idle).color);
+    g.addColorStop(0, `rgba(${c[0]},${c[1]},${c[2]},${0.28 * IN_nightGlow})`); g.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(p.x, p.y, 46, 0, 7); ctx.fill();
+  }
+}
+let IN_nightGlow = 0;
+
+function bubble(x, y, text, col, alpha) {
+  ctx.globalAlpha = alpha;
+  ctx.font = "bold 12px system-ui"; const tw = Math.max(18, ctx.measureText(text).width + 12);
+  ctx.fillStyle = "#ffffff"; ctx.strokeStyle = col; ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  const r = 7, bx = x - tw / 2, by = y - 20;
+  ctx.moveTo(bx + r, by); ctx.lineTo(bx + tw - r, by); ctx.quadraticCurveTo(bx + tw, by, bx + tw, by + r);
+  ctx.lineTo(bx + tw, by + 18 - r); ctx.quadraticCurveTo(bx + tw, by + 18, bx + tw - r, by + 18);
+  ctx.lineTo(x + 4, by + 18); ctx.lineTo(x, by + 24); ctx.lineTo(x - 4, by + 18);
+  ctx.lineTo(bx + r, by + 18); ctx.quadraticCurveTo(bx, by + 18, bx, by + 18 - r);
+  ctx.lineTo(bx, by + r); ctx.quadraticCurveTo(bx, by, bx + r, by); ctx.closePath(); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = "#1a2038"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillText(text, x, by + 9.5); ctx.textAlign = "start"; ctx.globalAlpha = 1;
+}
+
+function drawPerson(gx, gy, b, time, i, seed, nn) {
+  const p = ii(gx, gy, 0);
+  ibox(gx - 0.12, gy - 0.12, 0.24, 0.24, 12, "#39405c", 0, nn);           // ножка стула
+  ibox(gx - 0.36, gy - 0.36, 0.72, 0.72, 5, "#2c3350", 12, nn);           // сиденье
+  const shirt = SHIRTS[(seed + i * 3) % SHIRTS.length], hair = HAIR[(seed + i * 5) % HAIR.length];
+  const working = b.status === "working" || b.status === "ok";
+  const sleeping = b.status === "idle";
+  const bob = working ? Math.sin(time * 14 + i * 2.1) * 1.6 : 0;
+  const nod = sleeping ? 4 + Math.sin(time * 1.3 + i) * 1.2 : (working ? Math.sin(time * 2 + i) * 0.6 : 0);
+  // тело (спиной к нам)
+  ctx.fillStyle = shade(shirt, 1, nn);
+  ctx.beginPath();
+  ctx.moveTo(p.x - 10, p.y - 17); ctx.lineTo(p.x + 10, p.y - 17);
+  ctx.lineTo(p.x + 9, p.y - 40); ctx.quadraticCurveTo(p.x, p.y - 45, p.x - 9, p.y - 40); ctx.closePath(); ctx.fill();
+  // руки к клавиатуре
+  ctx.strokeStyle = shade(shirt, 0.8, nn); ctx.lineWidth = 4.5; ctx.lineCap = "round";
+  if (!sleeping) {
+    ctx.beginPath(); ctx.moveTo(p.x - 8, p.y - 37); ctx.lineTo(p.x + 24, p.y - 52 + bob); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(p.x + 8, p.y - 37); ctx.lineTo(p.x + 36, p.y - 46 - bob); ctx.stroke();
+  } else {
+    ctx.beginPath(); ctx.moveTo(p.x - 8, p.y - 37); ctx.lineTo(p.x + 14, p.y - 48); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(p.x + 8, p.y - 37); ctx.lineTo(p.x + 26, p.y - 44); ctx.stroke();
+  }
+  ctx.lineCap = "butt";
+  // голова: затылок
+  const hx = p.x + (sleeping ? 3 : 0), hy = p.y - 51 + nod;
+  ctx.fillStyle = shade("#f0c29b", 1, nn); ctx.fillRect(hx - 3, hy + 5, 6, 6);           // шея
+  ctx.beginPath(); ctx.arc(hx - 8, hy + 1, 2.4, 0, 7); ctx.arc(hx + 8, hy + 1, 2.4, 0, 7); ctx.fill(); // уши
+  ctx.fillStyle = shade(hair, 1, nn); ctx.beginPath(); ctx.arc(hx, hy, 8.5, 0, 7); ctx.fill();
+  // что над головой
+  const col = (STATUS[b.status] || STATUS.idle).color;
+  if (sleeping) {
+    for (let k = 0; k < 3; k++) {
+      const ph = (time * 0.5 + k / 3 + i * 0.21) % 1;
+      ctx.globalAlpha = 1 - ph; ctx.fillStyle = "#c9d6ff"; ctx.font = `bold ${9 + k * 2}px system-ui`;
+      ctx.fillText("z", hx + 8 + ph * 14, hy - 12 - ph * 26); ctx.globalAlpha = 1;
+    }
+  } else if (b.status === "waiting") {
+    if (i === 0) bubble(hx, hy - 12, "?", col, 0.75 + 0.25 * Math.sin(time * 4));
+  } else {
+    const cyc = (time * 0.22 + i * 0.37) % 1;
+    if (cyc < 0.32) {
+      const dots = ".".repeat(1 + Math.floor((time * 3) % 3));
+      bubble(hx, hy - 12, dots.padEnd(3, " "), col, Math.min(1, cyc * 10, (0.32 - cyc) * 10));
+    }
+  }
+}
+
+function drawRack(gx, gy, b, time, nn, k) {
+  ibox(gx, gy, 0.9, 0.8, 96, "#2b3347", 0, nn);
+  plane(ii(gx, gy + 0.8, 92), 0.5, () => {
+    const w = 0.9 * UT;
+    for (let r = 0; r < 6; r++) {
+      ctx.fillStyle = "#171c2b"; ctx.fillRect(3, r * 14.5 + 4, w - 6, 10);
+      for (let l = 0; l < 3; l++) {
+        const on = hash(k * 7 + r, l, Math.floor(time * (b.status === "idle" ? 1 : 6) + l)) < 0.6;
+        ctx.fillStyle = on ? (l === 0 ? "#62d394" : (b.status === "waiting" ? "#ff9f5a" : "#7fd8ff")) : "#2a3145";
+        ctx.fillRect(w - 10 - l * 6, r * 14.5 + 7, 3.5, 3.5);
+      }
+      ctx.fillStyle = "#3a4260"; ctx.fillRect(6, r * 14.5 + 7, 16, 3);
+    }
+  });
+}
+
+function drawOrb(gx, gy, b, time, nn) {
+  ibox(gx - 0.45, gy - 0.45, 0.9, 0.9, 26, "#39345a", 0, nn);
+  const p = ii(gx, gy, 26 + 46 + Math.sin(time * 1.6) * 4);
+  const c = hex2rgb((STATUS[b.status] || STATUS.idle).color);
+  const act = b.status === "idle" ? 0.45 : 1;
+  const g = ctx.createRadialGradient(p.x, p.y, 2, p.x, p.y, 60);
+  g.addColorStop(0, `rgba(${c[0]},${c[1]},${c[2]},${0.55 * act})`); g.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(p.x, p.y, 60, 0, 7); ctx.fill();
+  const g2 = ctx.createRadialGradient(p.x - 6, p.y - 6, 2, p.x, p.y, 20);
+  g2.addColorStop(0, "#ffffff"); g2.addColorStop(1, `rgb(${c[0]},${c[1]},${c[2]})`);
+  ctx.fillStyle = g2; ctx.beginPath(); ctx.arc(p.x, p.y, 18, 0, 7); ctx.fill();
+  for (let r = 0; r < 2; r++) {
+    ctx.strokeStyle = `rgba(${c[0]},${c[1]},${c[2]},${0.6 * act})`; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.ellipse(p.x, p.y, 34 + r * 10, 11 + r * 4, time * (r ? -0.5 : 0.7), 0, 7); ctx.stroke();
+  }
+  for (let k = 0; k < 8; k++) {
+    const a = time * (b.status === "idle" ? 0.4 : 1.4) + k * Math.PI / 4;
+    ctx.fillStyle = `rgba(255,255,255,${0.85 * act})`;
+    ctx.beginPath(); ctx.arc(p.x + Math.cos(a) * 40, p.y + Math.sin(a) * 13, 2.2, 0, 7); ctx.fill();
+  }
+}
+
+function drawShelf(gx, gy, nn) {
+  ibox(gx, gy, 0.5, 1.5, 124, "#7a5636", 0, nn);
+  plane(ii(gx + 0.5, gy + 1.5, 120), -0.5, () => {
+    const w = 1.5 * UT;
+    for (let r = 0; r < 4; r++) {
+      ctx.fillStyle = "#4e3520"; ctx.fillRect(2, r * 29 + 3, w - 4, 26);
+      let x = 5;
+      for (let k = 0; x < w - 8; k++) {
+        const bw = 4 + hash(r, k, 11) * 5, bh = 14 + hash(r, k, 12) * 10;
+        ctx.fillStyle = shade(SHIRTS[(r * 3 + k) % SHIRTS.length], 0.85, nn);
+        ctx.fillRect(x, r * 29 + 29 - bh, bw, bh); x += bw + 1;
+      }
+    }
+  });
+}
+
+function drawPlant(gx, gy, nn, time) {
+  ibox(gx - 0.2, gy - 0.2, 0.4, 0.4, 20, "#b5654a", 0, nn);
+  const p = ii(gx, gy, 20);
+  const leaves = [[0, -22, 13], [-11, -14, 10], [11, -15, 10], [-5, -32, 9], [7, -30, 9]];
+  leaves.forEach(([dx, dy, r], k) => {
+    ctx.fillStyle = shade(k % 2 ? "#4fa35b" : "#5fb863", 1, nn);
+    ctx.beginPath(); ctx.arc(p.x + dx + Math.sin(time * 0.8 + k) * 0.8, p.y + dy, r, 0, 7); ctx.fill();
+  });
+}
+
+function drawWindow(x0, x1, y0, y1, n, seed) {
+  const g = ctx.createLinearGradient(0, y0, 0, y1);
+  g.addColorStop(0, mix("#8fc4f0", "#0a1030", n)); g.addColorStop(1, mix("#d8ecfb", "#26356a", n));
+  ctx.fillStyle = g; ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+  let x = x0;
+  for (let k = 0; x < x1; k++) {
+    const bw = 10 + hash(seed, k, 1) * 14, bh = 12 + hash(seed, k, 2) * 34;
+    ctx.fillStyle = mix("#9fb0c8", "#141b38", n); ctx.fillRect(x, y1 - bh, Math.min(bw, x1 - x), bh);
+    if (n > 0.3) for (let r = 0; r < bh / 7 - 1; r++) for (let c = 0; c < bw / 5 - 1; c++)
+      if (hash(seed + k, r * 7 + c, 3) < 0.4 && x + 2 + c * 5 < x1 - 2) { ctx.fillStyle = "rgba(255,214,120,.85)"; ctx.fillRect(x + 2 + c * 5, y1 - bh + 3 + r * 7, 2, 2.5); }
+    x += bw + 2;
+  }
+  ctx.strokeStyle = "#e9edf6"; ctx.lineWidth = 3; ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
+  ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo((x0 + x1) / 2, y0); ctx.lineTo((x0 + x1) / 2, y1); ctx.stroke();
+}
+
+function drawInterior(b, time, n) {
+  const R = ROOM[b.group] || ROOM.agents, st = STATUS[b.status] || STATUS.idle;
+  const nn = n * 0.55, seed = strHash(b.id);
+  IN_nightGlow = n;
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  const bg = ctx.createRadialGradient(W / 2, H / 2, 50, W / 2, H / 2, Math.max(W, H) * 0.75);
+  bg.addColorStop(0, mix("#2b3a6b", "#121a3a", n)); bg.addColorStop(1, mix("#141b3a", "#05070f", n));
+  ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+  const z = Math.min(W / 720, (H - 70) / 560);
+  ctx.setTransform(DPR * z, 0, 0, DPR * z, DPR * W / 2, DPR * (H / 2 + 25 - 59 * z));
+
+  const N = IN_N;
+  // плита пола и её торцы
+  const F0 = ii(0, 0), F1 = ii(N, 0), F2 = ii(N, N), F3 = ii(0, N);
+  poly([F3, F2, { x: F2.x, y: F2.y + 16 }, { x: F3.x, y: F3.y + 16 }], shade(R.wall, 0.5, nn));
+  poly([F2, F1, { x: F1.x, y: F1.y + 16 }, { x: F2.x, y: F2.y + 16 }], shade(R.wall, 0.38, nn));
+  for (let i = 0; i < N; i++) for (let j = 0; j < N; j++)
+    poly([ii(i, j), ii(i + 1, j), ii(i + 1, j + 1), ii(i, j + 1)], shade(R.floor[(i + j) % 2], 1, nn));
+  // ковёр
+  poly([ii(1.2, 2.3), ii(4.9, 2.3), ii(4.9, 5.4), ii(1.2, 5.4)], shade(R.rug, 0.9, nn), shade(R.rug, 1.3, nn));
+  // стены
+  poly([F0, F3, up(F3, WALLH), up(F0, WALLH)], shade(R.wall, 0.8, nn));
+  poly([F0, F1, up(F1, WALLH), up(F0, WALLH)], shade(R.wall, 1.0, nn));
+  ctx.strokeStyle = shade(R.wall, 1.35, nn); ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(up(F3, WALLH).x, up(F3, WALLH).y); ctx.lineTo(up(F0, WALLH).x, up(F0, WALLH).y); ctx.lineTo(up(F1, WALLH).x, up(F1, WALLH).y); ctx.stroke();
+  ctx.strokeStyle = shade(R.wall, 0.55, nn); ctx.lineWidth = 4;   // плинтус
+  ctx.beginPath(); ctx.moveTo(F3.x, F3.y - 2); ctx.lineTo(F0.x, F0.y - 2); ctx.lineTo(F1.x, F1.y - 2); ctx.stroke();
+
+  // правая стена: окна и часы
+  plane(up(F0, WALLH), 0.5, () => {
+    drawWindow(36, 126, 34, 108, n, seed);
+    drawWindow(194, 284, 34, 108, n, seed + 3);
+    const cx = 160, cy = 62;
+    ctx.fillStyle = "#f6f7fb"; ctx.beginPath(); ctx.arc(cx, cy, 15, 0, 7); ctx.fill();
+    ctx.strokeStyle = "#2a2f3d"; ctx.lineWidth = 2; ctx.stroke();
+    const d = new Date(), hA = ((d.getHours() % 12) + d.getMinutes() / 60) / 12 * Math.PI * 2, mA = d.getMinutes() / 60 * Math.PI * 2;
+    ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + Math.sin(hA) * 8, cy - Math.cos(hA) * 8); ctx.stroke();
+    ctx.lineWidth = 1.2; ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + Math.sin(mA) * 12, cy - Math.cos(mA) * 12); ctx.stroke();
+  });
+  // левая стена: доска с названием, статусом и задачами
+  plane(up(F3, WALLH), -0.5, () => {
+    const x0 = 100, x1 = 272, y0 = 30, y1 = 128;
+    ctx.fillStyle = "#8a6a4a"; ctx.fillRect(x0 - 4, y0 - 4, x1 - x0 + 8, y1 - y0 + 8);
+    ctx.fillStyle = "#f4f6fb"; ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+    ctx.fillStyle = "#1a2038"; ctx.font = "bold 13px system-ui"; ctx.textBaseline = "alphabetic";
+    let title = b.name; while (ctx.measureText(title).width > x1 - x0 - 16 && title.length > 4) title = title.slice(0, -2);
+    if (title !== b.name) title += "…";
+    ctx.fillText(title, x0 + 8, y0 + 18);
+    ctx.fillStyle = st.color; ctx.beginPath(); ctx.arc(x0 + 13, y0 + 33, 5, 0, 7); ctx.fill();
+    ctx.fillStyle = "#33405f"; ctx.font = "12px system-ui"; ctx.fillText(st.label, x0 + 23, y0 + 37);
+    const lines = b.tasks > 0 ? Math.min(3, b.tasks) : 0;
+    ctx.font = "11px system-ui";
+    if (!lines) { ctx.fillStyle = "#7b86a3"; ctx.fillText("задач нет", x0 + 8, y0 + 58); }
+    for (let k = 0; k < lines; k++) {
+      ctx.strokeStyle = "#33405f"; ctx.lineWidth = 1.2; ctx.strokeRect(x0 + 8, y0 + 48 + k * 15, 8, 8);
+      ctx.fillStyle = "#c3cadb"; ctx.fillRect(x0 + 22, y0 + 51 + k * 15, 40 + hash(seed, k, 4) * 90, 3);
+    }
+    if (b.tasks > 3) { ctx.fillStyle = "#7b86a3"; ctx.fillText("+ ещё " + (b.tasks - 3), x0 + 8, y1 - 6); }
+  });
+
+  // мебель и люди — по глубине
+  const items = [];
+  const add = (k, f) => items.push({ k, f });
+  const slotsBack = [[0.6, 0.15], [2.5, 0.15], [4.4, 0.15]], slotsFront = [[1.4, 3.0], [3.4, 3.0]];
+  let desks = [];
+  if (b.group === "agents") {
+    const cnt = Math.max(2, Math.min(5, 2 + (b.tasks || 0)));
+    desks = slotsBack.concat(slotsFront).slice(0, cnt);
+    add(0.05 + 0.25 + 4.3 + 0.75, () => drawShelf(0.05, 4.3, nn));
+  } else if (b.group === "external") {
+    desks = [slotsBack[0], slotsBack[2]];
+    add(3.6 + 3.6, () => drawOrb(3.6, 3.6, b, time, nn));
+    add(0.05 + 0.25 + 4.3 + 0.75, () => drawShelf(0.05, 4.3, nn));
+  } else {
+    desks = [slotsBack[1]];
+    [1.6, 2.6, 3.6].forEach((gx, k) => add(gx + 0.45 + 4.0 + 0.4, () => drawRack(gx, 4.0, b, time, nn, k)));
+    add(0.05 + 0.25 + 4.3 + 0.75, () => drawShelf(0.05, 4.3, nn));
+  }
+  desks.forEach(([gx, gy], i) => {
+    add(gx + 0.85 + gy + 0.4, () => drawDesk(gx, gy, b, time, seed + i, nn));
+    add(gx + 0.85 + gy + 1.45, () => drawPerson(gx + 0.85, gy + 1.45, b, time, i, seed, nn));
+  });
+  add(0.35 + 0.35, () => drawPlant(0.35, 0.35, nn, time));
+  add(5.6 + 5.0, () => drawPlant(5.6, 5.0, nn, time + 2));
+  items.sort((a, c) => a.k - c.k);
+  for (const it of items) it.f();
+
+  // освещение: ночью темнее по краям
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  if (n > 0.05) {
+    const v = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.25, W / 2, H / 2, Math.max(W, H) * 0.7);
+    v.addColorStop(0, "rgba(0,0,0,0)"); v.addColorStop(1, `rgba(3,5,15,${0.45 * n})`);
+    ctx.fillStyle = v; ctx.fillRect(0, 0, W, H);
+  }
+}
+
+// ---- «пакеты данных»: световые дуги между центральным помощником и остальными
+function drawLinks(time, n) {
+  const hub = data.find(b => b.id === "sama");
+  if (!hub || !hub.roof) return;
+  data.forEach((b, i) => {
+    if (b === hub || !b.roof) return;
+    const active = b.status === "working" || b.status === "waiting";
+    const a = hub.roof, c = b.roof;
+    const mx = (a.x + c.x) / 2, my = Math.min(a.y, c.y) - 70 - Math.hypot(a.x - c.x, a.y - c.y) * 0.18;
+    const col = b.status === "working" ? "255,211,107" : (b.status === "waiting" ? "255,159,90" : "125,150,224");
+    // слабая линия
+    ctx.strokeStyle = `rgba(${col},${active ? 0.22 : 0.07})`; ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.quadraticCurveTo(mx, my, c.x, c.y); ctx.stroke();
+    // бегущие точки
+    const cnt = b.status === "working" ? 3 : (b.status === "waiting" ? 2 : 1);
+    const speed = b.status === "working" ? 0.32 : 0.16;
+    for (let k = 0; k < cnt; k++) {
+      let u = (time * speed + k / cnt + i * 0.137) % 1;
+      if (b.status === "idle" && u > 0.5) continue;      // простаивающие — редкие вспышки
+      const dir = (i % 2 === 0) ? u : 1 - u;
+      for (let tr = 0; tr < 7; tr++) {
+        const uu = Math.max(0, Math.min(1, dir - (i % 2 === 0 ? 1 : -1) * tr * 0.012));
+        const x = (1 - uu) * (1 - uu) * a.x + 2 * (1 - uu) * uu * mx + uu * uu * c.x;
+        const y = (1 - uu) * (1 - uu) * a.y + 2 * (1 - uu) * uu * my + uu * uu * c.y;
+        ctx.fillStyle = `rgba(${col},${(1 - tr / 7) * (active ? 0.95 : 0.5)})`;
+        ctx.beginPath(); ctx.arc(x, y, 2.6 - tr * 0.28, 0, 7); ctx.fill();
+      }
+    }
+  });
+}
+
+// ---- облёт камеры
+const tour = { on: false, i: 0, t: 0, phase: "move", from: null, to: null, order: [] };
+function tourTarget(b) {
+  const z = Math.min(2.6, cam0.z * 2.3);
+  const wx = b.center.x, wy = b.center.y - 30;
+  return { z, x: W / 2 - wx * z, y: H / 2 - wy * z };
+}
+const cam0 = { x: 0, y: 0, z: 1 };
+function startTour() {
+  const cur = { x: cam.x, y: cam.y, z: cam.z };
+  fit(true); Object.assign(cam0, { x: cam.x, y: cam.y, z: cam.z });
+  cam.x = cur.x; cam.y = cur.y; cam.z = cur.z;
+  tour.order = ["sama", "monitoring", "nochy-main", "helper-nochy", "strum-dev", "helper-strum", "chatgpt", "qwen", "gemini", "site-nochy", "site-yeti", "site-strum", "tabel-bot"]
+    .map(id => data.find(b => b.id === id)).filter(b => b && b.center);
+  if (!tour.order.length) return;
+  tour.on = true; tour.i = -1; tour.t = 0; tour.phase = "home"; tour.from = { ...cam }; tour.to = { ...cam0 };
+  document.getElementById("tourbtn").classList.add("on");
+}
+function stopTour() {
+  tour.on = false; document.getElementById("tourbtn").classList.remove("on");
+}
+const ease = t => t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+function stepTour(dt) {
+  if (!tour.on) return;
+  tour.t += dt;
+  const ph = tour.phase;
+  if (ph === "home" || ph === "move") {
+    const k = Math.min(1, tour.t / (ph === "home" ? 2.2 : 2.0)), e = ease(k);
+    cam.x = lerp(tour.from.x, tour.to.x, e); cam.y = lerp(tour.from.y, tour.to.y, e); cam.z = lerp(tour.from.z, tour.to.z, e);
+    if (k < 1) return;
+    tour.t = 0;
+    if (ph === "move") tour.phase = "hold"; else nextTourStop();
+    return;
+  }
+  const cur = tour.order[tour.i];
+  if (ph === "hold") {                       // секунда перед входом, лёгкое приближение
+    cam.z = tour.to.z * (1 + 0.05 * Math.min(1, tour.t / 1.2));
+    if (tour.t >= 1.2) { tour.t = 0; tour.phase = "enter"; enter(cur.id, true); }
+  } else if (ph === "enter") {               // ждём, пока откроется офис
+    if (IN.id === cur.id && !IN.dir) { tour.t = 0; tour.phase = "inside"; }
+    else if (tour.t > 3) { tour.t = 0; nextTourStop(); }
+  } else if (ph === "inside") {              // смотрим офис
+    if (tour.t >= TOUR_INSIDE) { tour.t = 0; tour.phase = "exit"; leave(); }
+  } else if (ph === "exit") {                // ждём выхода на улицу
+    if (!IN.id && !IN.dir) { tour.t = 0; nextTourStop(); }
+  }
+}
+const TOUR_INSIDE = 4.5;
+function nextTourStop() {
+  if (tour.i >= tour.order.length - 1) {     // все здания показаны — общий вид, потом по кругу
+    tour.i = -1; selected = null; showInfo(null);
+    tour.from = { ...cam }; tour.to = { ...cam0 }; tour.phase = "home"; return;
+  }
+  tour.i++; const b = tour.order[tour.i]; selected = b.id; showInfo(b);
+  tour.from = { ...cam }; tour.to = tourTarget(b); tour.phase = "move";
+}
+
+function render(now) {
+  const dt = Math.min(0.1, (now - last) / 1000); last = now;
+  const time = (now - t0) / 1000;
+  const n = nightFactor();
+
+  for (const w of walkers) stepWalker(w, dt);
+  stepTour(dt);
+  stepFade(dt);
+  if (IN.id) {
+    const b = data.find(x => x.id === IN.id);
+    if (b) drawInterior(b, time, n);
+    drawFade();
+    requestAnimationFrame(render);
+    return;
+  }
+
+  // небо
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  const sky = ctx.createLinearGradient(0, 0, 0, H);
+  sky.addColorStop(0, mix("#a9cdf0", "#070c22", n));
+  sky.addColorStop(1, mix("#e3eef8", "#1b2650", n));
+  ctx.fillStyle = sky; ctx.fillRect(0, 0, W, H);
+  if (n > 0.3) {
+    ctx.fillStyle = `rgba(255,255,255,${(n - 0.3) * 0.8})`;
+    for (let i = 0; i < 70; i++) {
+      const sx = (hash(i, 1, 9) * W), sy = hash(i, 2, 9) * H * 0.55;
+      ctx.fillRect(sx, sy, 1.4, 1.4);
+    }
+  }
+
+  ctx.setTransform(DPR * cam.z, 0, 0, DPR * cam.z, DPR * cam.x, DPR * cam.y);
+  drawGround(n);
+
+  // объекты для сортировки по глубине
+  const items = [];
+  for (const b of data) {
+    if (!b.layout) continue;
+    items.push({ k: b.layout.gx + b.layout.gy + b.layout.w + b.layout.d, f: () => drawBuilding(b, time, n) });
+  }
+  for (const w of walkers) { const g = walkerXY(w); items.push({ k: g.gx + g.gy + 0.2, f: () => drawWalker(w, n) }); }
+  // деревья на свободных клетках
+  const trees = [[1.5,1.5],[5.8,3.5],[9.5,1.5],[14,6.2],[1.5,8.2],[5.7,10.5],[10.3,13.7],[14.2,14.2],[5.5,13.8],[9.6,6],[4.3,5.7],[10.5,3.5]];
+  for (const t of trees) items.push({ k: t[0] + t[1], f: () => drawTree(t[0], t[1], n) });
+  items.sort((a, b) => a.k - b.k);
+  for (const it of items) it.f();
+  drawLinks(time, n);
+  for (const b of data) if (b.layout) drawSign(b, n);
+  drawFade();
+
+  requestAnimationFrame(render);
+}
+
+// ---------------------------------------------------------------- ввод
+function pointIn(poly, x, y) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i].x, yi = poly[i].y, xj = poly[j].x, yj = poly[j].y;
+    if (((yi > y) !== (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi)) inside = !inside;
+  }
+  return inside;
+}
+function pick(px, py) {
+  if (IN.id || IN.dir) return null;
+  const p = toWorld(px, py);
+  let best = null, bestK = -1;
+  for (const b of data) {
+    if (!b.polys) continue;
+    if (b.polys.some(pl => pointIn(pl, p.x, p.y))) {
+      const k = b.layout.gx + b.layout.gy;
+      if (k > bestK) { best = b; bestK = k; }
+    }
+  }
+  return best;
+}
+let dragging = false, moved = false, sx = 0, sy = 0;
+cv.addEventListener("mousedown", e => { dragging = true; moved = false; sx = e.clientX; sy = e.clientY; cv.classList.add("drag"); });
+window.addEventListener("mouseup", e => {
+  if (dragging && !moved && !IN.id && !IN.dir) {
+    const b = pick(e.clientX, e.clientY);
+    selected = b ? b.id : null; showInfo(b);
+    if (b) enter(b.id);                 // клик по зданию — сразу внутрь
+  }
+  dragging = false; cv.classList.remove("drag");
+});
+window.addEventListener("mousemove", e => {
+  if (dragging) {
+    const dx = e.clientX - sx, dy = e.clientY - sy;
+    if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
+    cam.x += dx; cam.y += dy; sx = e.clientX; sy = e.clientY;
+  } else {
+    const b = pick(e.clientX, e.clientY);
+    hover = b ? b.id : null; cv.style.cursor = b ? "pointer" : "grab";
+  }
+});
+cv.addEventListener("wheel", e => {
+  e.preventDefault();
+  const f = Math.exp(-e.deltaY * 0.0012);
+  const nz = Math.max(0.35, Math.min(3.2, cam.z * f));
+  const wx = (e.clientX - cam.x) / cam.z, wy = (e.clientY - cam.y) / cam.z;
+  cam.z = nz; cam.x = e.clientX - wx * nz; cam.y = e.clientY - wy * nz;
+}, { passive: false });
+// касание: один палец — сдвиг
+let tx = 0, ty = 0;
+cv.addEventListener("touchstart", e => { if (e.touches.length === 1) { tx = e.touches[0].clientX; ty = e.touches[0].clientY; moved = false; } }, { passive: true });
+cv.addEventListener("touchmove", e => { if (e.touches.length === 1) { const t = e.touches[0]; cam.x += t.clientX - tx; cam.y += t.clientY - ty; tx = t.clientX; ty = t.clientY; moved = true; } }, { passive: true });
+cv.addEventListener("touchend", e => { if (!moved && e.changedTouches[0]) { const t = e.changedTouches[0]; const b = pick(t.clientX, t.clientY); selected = b ? b.id : null; showInfo(b); if (b) enter(b.id); } });
+
+document.querySelectorAll("#ctrl [data-mode]").forEach(btn => btn.addEventListener("click", () => {
+  mode = btn.dataset.mode;
+  document.querySelectorAll("#ctrl [data-mode]").forEach(x => x.classList.toggle("on", x === btn));
+}));
+document.getElementById("reset").addEventListener("click", () => { stopTour(); fit(true); });
+document.getElementById("tourbtn").addEventListener("click", () => { if (tour.on) { stopTour(); return; } if (IN.id || IN.dir) return; startTour(); });
+// вход в дом: двойной клик по зданию, кнопка в карточке; выход: Esc или кнопка
+cv.addEventListener("dblclick", e => { const b = pick(e.clientX, e.clientY); if (b) enter(b.id); });
+document.getElementById("enterbtn").addEventListener("click", () => { if (selected) enter(selected); });
+document.getElementById("exitbtn").addEventListener("click", () => { stopTour(); leave(); });
+window.addEventListener("keydown", e => { if (e.key === "Escape") { stopTour(); leave(); } if (e.key === "Enter" && selected && !IN.id) enter(selected); });
+uiInside();
+// любое ручное движение камеры останавливает облёт
+cv.addEventListener("mousedown", stopTour);
+cv.addEventListener("wheel", stopTour, { passive: true });
+cv.addEventListener("touchstart", stopTour, { passive: true });
+
+function showInfo(b) {
+  const box = document.getElementById("info");
+  if (!b) { box.style.display = "none"; return; }
+  const st = STATUS[b.status] || STATUS.idle;
+  box.style.display = "block";
+  document.getElementById("iname").textContent = b.name;
+  const s = document.getElementById("ist"); s.textContent = st.label; s.style.background = st.color;
+  document.getElementById("inote").textContent = b.note || "—";
+  const grp = { agents: "Чат-помощник", external: "Внешний ИИ", sites: "Сайт / сервис" }[b.group] || "";
+  let meta = grp;
+  if (b.tasks > 0) meta += " · задач: " + b.tasks;
+  if (b.updated) meta += " · обновлено " + new Date(b.updated * 1000).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+  document.getElementById("imeta").textContent = meta;
+  document.getElementById("enterbtn").style.display = IN.id ? "none" : "block";
+}
+
+// ---------------------------------------------------------------- данные
+async function load() {
+  try {
+    const j = SNAPSHOT;
+    data = j.buildings.map(b => ({ ...b, layout: LAYOUT[b.id] }));
+    const c = { working: 0, waiting: 0, idle: 0, ok: 0 };
+    data.forEach(b => c[b.status] = (c[b.status] || 0) + 1);
+    document.getElementById("counts").textContent =
+      `работают: ${c.working} · ждут: ${c.waiting} · простаивают: ${c.idle} · в порядке: ${c.ok}`;
+    if (selected) showInfo(data.find(b => b.id === selected));
+  } catch (e) {
+    document.getElementById("counts").textContent = "нет связи с дашбордом";
+  }
+}
+resize();
+load();
+
+requestAnimationFrame(render);
+</script>
+</body>
+</html>
